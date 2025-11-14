@@ -1,0 +1,28 @@
+{
+  "claude_api_key": "your_claude_api_key_here",
+  "users": {
+    "qml-forge-mohan": {
+      "hostname": "MOHANLAPTOP",
+      "username": "mohan",
+      "rate_limit_per_minute": 15,
+      "max_tokens": 2048
+    },
+    "sample_key_002": {
+      "hostname": "LAPTOP-MARY",
+      "username": "mary", 
+      "rate_limit_per_minute": 10,
+      "max_tokens": 1024
+    },
+    "sample_key_003": {
+      "hostname": "WORKSTATION-DEV",
+      "username": "developer",
+      "rate_limit_per_minute": 25,
+      "max_tokens": 4096
+    }
+  },
+  "default_settings": {
+    "rate_limit_per_minute": 10,
+    "max_tokens": 2048,
+    "allowed_origins": ["*"]
+  }
+}
