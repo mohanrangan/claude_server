@@ -58,9 +58,6 @@ if not USERS:
 # Single Anthropic client (thread-safe, created at startup)
 claude_client: Optional[anthropic.Anthropic] = None
 
-# DNS cache for hostname lookups
-hostname_cache: Dict[str, Tuple[str, float]] = {}
-DNS_CACHE_TTL = 300  # 5 minutes
 
 # Thread-safe rate limiting
 rate_limit_lock = asyncio.Lock()
@@ -143,7 +140,7 @@ def get_message_preview(messages: list, max_sentences: int = 2) -> str:
     
     return preview.strip()
 
-def log_request(username: str, hostname: str, input_preview: str, qml_analysis: dict, 
+def log_request(username: str, client_ip: str, input_preview: str, qml_analysis: dict, 
                 tokens: dict, is_flagged: bool = False, full_data: dict = None):
     """Thread-safe logging with dual outputs"""
     
@@ -151,7 +148,7 @@ def log_request(username: str, hostname: str, input_preview: str, qml_analysis: 
     audit_entry = {
         'timestamp': datetime.now().isoformat(),
         'username': username,
-        'hostname': hostname,
+        'client_ip': client_ip,
         'input_preview': input_preview,
         'is_qml_response': qml_analysis['is_qml'],
         'qml_confidence': qml_analysis.get('confidence', 'unknown'),
@@ -170,7 +167,7 @@ def log_request(username: str, hostname: str, input_preview: str, qml_analysis: 
         flagged_entry = {
             'timestamp': datetime.now().isoformat(),
             'username': username,
-            'hostname': hostname,
+            'client_ip': client_ip,
             'alert_type': 'NON_QML_RESPONSE',
             'qml_analysis': qml_analysis,
             'input_preview': input_preview,
@@ -201,92 +198,53 @@ async def is_rate_limited(api_key: str, user_config: dict) -> bool:
         user_request_logs[api_key].append(now)
         return False
 
-async def get_hostname_async(ip: str) -> str:
-    """Get hostname with async DNS lookup and caching"""
-    current_time = time.time()
-    
-    # Special case for localhost connections - use actual machine hostname
-    if ip in ['127.0.0.1', '::1', 'localhost']:
-        try:
-            actual_hostname = socket.gethostname().upper()
-            logger.info(f"Localhost connection detected (IP: {ip}), using actual machine hostname: {actual_hostname}")
-            return actual_hostname
-        except Exception as e:
-            logger.warning(f"Failed to get local hostname for localhost connection: {e}")
-            return "LOCALHOST"
-    
-    # Check cache first
-    if ip in hostname_cache:
-        cached_hostname, timestamp = hostname_cache[ip]
-        if current_time - timestamp < DNS_CACHE_TTL:
-            logger.debug(f"Using cached hostname for {ip}: {cached_hostname}")
-            return cached_hostname
-    
-    # Cache miss or expired - do async DNS lookup
-    try:
-        loop = asyncio.get_event_loop()
-        # Run blocking DNS lookup in thread pool
-        hostname_result = await loop.run_in_executor(None, socket.gethostbyaddr, ip)
-        hostname = hostname_result[0].upper()
-        
-        # Cache the result
-        hostname_cache[ip] = (hostname, current_time)
-        logger.info(f"DNS lookup successful for {ip}: {hostname}")
-        return hostname
-        
-    except Exception as e:
-        logger.warning(f"DNS lookup failed for {ip}: {e}")
-        # Fallback to IP address
-        fallback_hostname = ip.upper()
-        logger.info(f"Using IP as hostname fallback: {fallback_hostname}")
-        return fallback_hostname
 
 # ============= AUTHENTICATION =============
-async def verify_api_key_and_hostname(authorization: str = Header(None), request: Request = None) -> tuple:
+async def verify_api_key_and_username(authorization: str = Header(None), x_username: str = Header(None), request: Request = None) -> tuple:
     """
-    *** THIS FUNCTION VALIDATES THE PROXY API KEY AND HOSTNAME ***
+    *** THIS FUNCTION VALIDATES THE PROXY API KEY AND USERNAME ***
     
-    Every request to /claude/messages calls this first (via Depends(verify_api_key_and_hostname))
-    If the key is invalid or hostname doesn't match, the request is rejected.
+    Every request to /claude/messages calls this first (via Depends(verify_api_key_and_username))
+    If the key is invalid or username doesn't match, the request is rejected.
     """
+    client_ip = request.client.host
+    
     if not authorization:
-        logger.warning("Request missing authorization header")
+        logger.warning(f"Request missing authorization header from IP: {client_ip}")
         raise HTTPException(status_code=401, detail="Missing authorization header")
     
     # Expected format: "Bearer <api_key>"
     parts = authorization.split(" ")
     if len(parts) != 2 or parts[0] != "Bearer":
-        logger.warning(f"Invalid authorization format: {authorization[:20]}...")
+        logger.warning(f"Invalid authorization format from IP {client_ip}: {authorization[:20]}...")
         raise HTTPException(status_code=401, detail="Invalid authorization format")
     
     api_key = parts[1]
     
     # *** KEY CHECK: Is this key in our users configuration? ***
     if api_key not in USERS:
-        logger.warning(f"Invalid API key attempt: {api_key[:10]}...")
+        logger.warning(f"Invalid API key attempt from IP {client_ip}: {api_key[:10]}...")
         raise HTTPException(status_code=403, detail="Invalid API key")
     
     user_config = USERS[api_key]
+    expected_username = user_config.get("username", "unknown")
     
-    # *** HOSTNAME CHECK: Does the client hostname match the configured hostname? ***
-    expected_hostname = user_config["hostname"].upper()
+    # *** USERNAME CHECK: Does the client username match the configured username? ***
+    if not x_username:
+        logger.warning(f"Missing X-Username header from IP {client_ip} for user {expected_username}")
+        raise HTTPException(status_code=401, detail="Missing X-Username header")
     
-    # Get actual hostname using async DNS with caching
-    actual_hostname = await get_hostname_async(request.client.host)
+    # Debug logging to help troubleshoot username issues
+    logger.info(f"Username check for user {expected_username}: expected='{expected_username}', provided='{x_username}', client_ip='{client_ip}'")
     
-    # Debug logging to help troubleshoot hostname issues
-    username = user_config.get("username", "unknown")
-    logger.info(f"Hostname check for user {username}: expected='{expected_hostname}', actual='{actual_hostname}', client_ip='{request.client.host}'")
+    # Validate username matches
+    if x_username != expected_username:
+        logger.warning(f"Username mismatch from IP {client_ip}: expected '{expected_username}', got '{x_username}'")
+        raise HTTPException(status_code=403, detail=f"Username not authorized: expected '{expected_username}', got '{x_username}'")
     
-    # Validate hostname matches
-    if actual_hostname != expected_hostname:
-        logger.warning(f"Hostname mismatch for user {username}: expected '{expected_hostname}', got '{actual_hostname}'")
-        raise HTTPException(status_code=403, detail=f"Hostname not authorized: expected '{expected_hostname}', got '{actual_hostname}'")
-    
-    # If we get here, both key and hostname are valid
-    username = user_config.get("username", "unknown")
-    logger.info(f"Valid authentication for user: {username} from {actual_hostname}")
-    return api_key, user_config
+    # If we get here, both key and username are valid
+    logger.info(f"Valid authentication for user: {expected_username} from IP {client_ip}")
+    return api_key, user_config, client_ip
 
 # ============= CORS SETUP =============
 # If ALLOWED_ORIGINS is "*", allow all origins (internal only!)
@@ -301,7 +259,7 @@ app.add_middleware(
     allow_origins=allow_origins,
     allow_credentials=True,
     allow_methods=["GET", "POST", "OPTIONS"],
-    allow_headers=["Content-Type", "Authorization"],
+    allow_headers=["Content-Type", "Authorization", "X-Username"],
 )
 
 # ============= ENDPOINTS =============
@@ -313,7 +271,7 @@ async def health_check():
 @app.post("/claude/messages")
 async def proxy_claude_messages(
     request_data: dict,
-    auth_data: tuple = Depends(verify_api_key_and_hostname)
+    auth_data: tuple = Depends(verify_api_key_and_username)
 ):
     """
     *** THIS IS THE KEY FUNCTION ***
@@ -328,7 +286,7 @@ async def proxy_claude_messages(
         "messages": [{"role": "user", "content": "Hello"}]
     }
     """
-    api_key, user_config = auth_data
+    api_key, user_config, client_ip = auth_data
     username = user_config.get("username", "unknown")
     
     # Per-user rate limiting (async and thread-safe)
@@ -363,7 +321,7 @@ async def proxy_claude_messages(
             "model": request_data.get("model", "claude-3-7-sonnet-20250219"),
             "max_tokens": max_tokens,
             "messages": request_data["messages"],
-            "temperature": request_data.get("temperature", 1.0),
+            "temperature": request_data.get("temperature", 0.1),
         }
         
         # Only add system if it was provided
@@ -396,14 +354,14 @@ async def proxy_claude_messages(
                     'messages': request_data["messages"],
                     'system': request_data.get("system"),
                     'max_tokens': max_tokens,
-                    'temperature': request_data.get("temperature", 1.0)
+                    'temperature': request_data.get("temperature", 0.1)
                 },
                 'response': str(response.content)
             }
         
         log_request(
             username=username,
-            hostname=user_config["hostname"],
+            client_ip=client_ip,
             input_preview=input_preview,
             qml_analysis=qml_analysis,
             tokens=token_usage,
@@ -452,7 +410,6 @@ async def startup():
     logger.info(f"Configured users: {len(USERS)}")
     logger.info(f"Default rate limit: {DEFAULT_SETTINGS['rate_limit_per_minute']} requests/minute")
     logger.info(f"Default max tokens: {DEFAULT_SETTINGS['max_tokens']}")
-    logger.info(f"DNS cache TTL: {DNS_CACHE_TTL} seconds")
     
     # Log user configurations (without showing full API keys)
     for api_key, user_config in USERS.items():

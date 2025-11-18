@@ -1,20 +1,18 @@
 {
-  "claude_api_key": "your_claude_api_key_here",
+  "_comment": "Claude API Proxy Configuration - Uses username-based authentication (VPN-friendly)",
+  "claude_api_key": "<add api here>",
   "users": {
     "qml-forge-mohan": {
-      "hostname": "MOHANLAPTOP",
       "username": "mohan",
       "rate_limit_per_minute": 15,
-      "max_tokens": 2048
+      "max_tokens": 8000
     },
     "sample_key_002": {
-      "hostname": "LAPTOP-MARY",
       "username": "mary", 
       "rate_limit_per_minute": 10,
       "max_tokens": 1024
     },
     "sample_key_003": {
-      "hostname": "WORKSTATION-DEV",
       "username": "developer",
       "rate_limit_per_minute": 25,
       "max_tokens": 4096

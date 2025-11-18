@@ -17,6 +17,8 @@ Usage:
 
 import requests
 import json
+import getpass
+import os
 from typing import List, Dict, Any, Optional
 from dataclasses import dataclass
 
@@ -47,20 +49,27 @@ class Message:
 class Messages:
     """Messages API endpoint handler"""
     
-    def __init__(self, proxy_url: str, api_key: str):
+    def __init__(self, proxy_url: str, api_key: str, username: str = None):
         self.proxy_url = proxy_url.rstrip('/')
         self.api_key = api_key
+        
+        # Auto-detect username if not provided
+        if username is None:
+            username = getpass.getuser()
+        
+        self.username = username
         self.session = requests.Session()
         self.session.headers.update({
             'Authorization': f'Bearer {api_key}',
-            'Content-Type': 'application/json'
+            'Content-Type': 'application/json',
+            'X-Username': username
         })
     
     def create(
         self,
         messages: List[Dict[str, str]],
         max_tokens: int = 1024,
-        temperature: float = 1.0,
+        temperature: float = 0.1,
         system: Optional[str] = None,
         **kwargs
     ) -> Message:
@@ -106,7 +115,7 @@ class Messages:
             if response.status_code == 401:
                 raise requests.HTTPError("Authentication failed - check your API key")
             elif response.status_code == 403:
-                raise requests.HTTPError("Access denied - hostname not authorized or invalid key")
+                raise requests.HTTPError("Access denied - username not authorized or invalid key")
             elif response.status_code == 429:
                 raise requests.HTTPError("Rate limit exceeded - please wait before retrying")
             elif response.status_code >= 400:
@@ -154,17 +163,18 @@ class ClaudeProxyClient:
     Provides the same interface as the official Claude client.
     """
     
-    def __init__(self, proxy_url: str, api_key: str):
+    def __init__(self, proxy_url: str, api_key: str, username: str = None):
         """
         Initialize the proxy client.
         
         Args:
             proxy_url: URL of your proxy server (e.g., "http://localhost:8000")
             api_key: Your proxy API key (not the Claude API key)
+            username: Username for validation. If None, auto-detects from system
         """
         self.proxy_url = proxy_url
         self.api_key = api_key
-        self.messages = Messages(proxy_url, api_key)
+        self.messages = Messages(proxy_url, api_key, username)
     
     def health_check(self) -> Dict[str, Any]:
         """
@@ -204,7 +214,7 @@ if __name__ == "__main__":
     print("Claude Proxy Client Example")
     print("=" * 30)
     
-    # Initialize client
+    # Initialize client (username auto-detected from system)
     client = ClaudeProxyClient(
         proxy_url="http://localhost:8000",
         api_key="your_api_key_here"  # Replace with your actual proxy API key
@@ -214,6 +224,7 @@ if __name__ == "__main__":
     try:
         health = client.health_check()
         print(f"✅ Server is healthy: {health}")
+        print(f"🔑 Using username: {client.messages.username}")
     except Exception as e:
         print(f"❌ Health check failed: {e}")
         exit(1)
